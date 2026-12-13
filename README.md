@@ -130,7 +130,7 @@ You stand on the flight line, as at a real field. Take off and land into the win
 
 The keyboard sticks spring back to centre. For proper flying, use a USB RC transmitter or a gamepad:
 
-* **Transmitter or joystick.** Map the axes, invert them and calibrate them on the **Controls** page. You can also bind a flap switch and a reset button there.
+* **Transmitter or joystick.** On the **Controls** page, press **Assign** next to a control and move it, then invert and calibrate the axes. Controls can be on different devices, such as a separate stick and throttle. You can also bind a flap switch and a reset button there. **Elev trim** puts the elevator trim on a lever: its middle position is the model's own trim, and it adds to the trim keys. The keyboard still works: a held key overrides its axis, and the throttle keys hold until you move the throttle.
 * **Gamepad.** Gamepads are recognised automatically:
   * right stick: ailerons and elevator
   * left stick: rudder, and throttle up or down

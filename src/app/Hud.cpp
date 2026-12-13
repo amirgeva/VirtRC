@@ -175,7 +175,7 @@ void Hud::drawSticks(const HudContext& ctx) {
     };
     // Mode 2: left = throttle / rudder, right = elevator / aileron.
     gimbal(o, in.stickRudder(), 1.0 - 2.0 * in.throttle(), in.trimRudder, 0.0, "THR / RUD");
-    gimbal(ImVec2(o.x + box + pad, o.y), in.stickAileron(), in.stickElevator(), in.trimAileron, in.trimElevator, "ELE / AIL");
+    gimbal(ImVec2(o.x + box + pad, o.y), in.stickAileron(), in.stickElevator(), in.trimAileron, in.elevatorTrim(), "ELE / AIL");
     ImGui::Dummy(ImVec2(2 * box + pad + 8, box + 26));
     ImGui::End();
 }
@@ -212,7 +212,7 @@ void Hud::drawWind(const HudContext& ctx) {
     double from = std::fmod(rad2deg(vectorBearing(-w)) + 360.0, 360.0);
     ImGui::Text("from %03.0f deg", from);
     ImGui::TextColored(ImVec4(0.78f, 0.82f, 0.88f, 1.0f), "at the model %.1f m/s", glm::length(t.localWind));
-    ImGui::Text("Trim A%+.0f E%+.0f R%+.0f", ctx.input->trimAileron * 100.0, ctx.input->trimElevator * 100.0,
+    ImGui::Text("Trim A%+.0f E%+.0f R%+.0f", ctx.input->trimAileron * 100.0, ctx.input->elevatorTrim() * 100.0,
                 ctx.input->trimRudder * 100.0);
     ImGui::EndGroup();
     ImGui::End();
@@ -311,87 +311,155 @@ void Hud::controlsTab(const HudContext& ctx) {
     for (size_t i = 0; i < ids.size(); ++i)
         if (ids[i] == s.joystick) cur = static_cast<int>(i);
     ImGui::SetNextItemWidth(300);
-    if (ImGui::BeginCombo("Device", names[static_cast<size_t>(cur)].c_str())) {
+    if (ImGui::BeginCombo("Default device", names[static_cast<size_t>(cur)].c_str())) {
         for (size_t i = 0; i < ids.size(); ++i)
             if (ImGui::Selectable(names[i].c_str(), static_cast<int>(i) == cur)) s.joystick = ids[i];
         ImGui::EndCombo();
     }
-    if (in.activeJoystick() < 0) {
-        ImGui::TextDisabled("No joystick connected - using the keyboard.");
+    if (in.joysticks().empty()) {
+        ImGui::TextDisabled(s.useJoystick ? "No joystick connected - using the keyboard." : "Using the keyboard.");
         return;
     }
-    ImGui::Text("Active: %s%s", in.joystickName().c_str(), in.joystickIsGamepad() ? "  (gamepad layout)" : "");
-    if (in.joystickIsGamepad()) {
+    const JoystickState* joy = in.device("");
+    if (joy && joy->gamepad) {
+        ImGui::Text("Active: %s  (gamepad layout)", joy->name.c_str());
         ImGui::TextWrapped("Recognised as a gamepad: right stick = ailerons/elevator, left stick = rudder and throttle, "
                            "bumpers = flaps, D-pad = trims, Y = instant trim, Start = reset.");
         return;
     }
-    const auto& axes = in.rawAxes();
-    const int n = static_cast<int>(axes.size());
-    if (calibrating_) {
-        if (static_cast<int>(calMin_.size()) != n) {
-            calMin_.assign(static_cast<size_t>(n), 1.0f);
-            calMax_.assign(static_cast<size_t>(n), -1.0f);
+    joystickBindings(s, in);
+}
+
+void Hud::joystickBindings(Settings& s, const Input& in) {
+    const auto& joys = in.joysticks();
+    struct Row {
+        const char* name;
+        AxisBinding* b;
+        bool centred;
+        bool springs;        // returns to centre when released
+        float scale = 1.0f;  // of the value shown
+    };
+    const Row rows[kAxisBindings] = {{"Aileron", &s.axisAileron, true, true},
+                                     {"Elevator", &s.axisElevator, true, true},
+                                     {"Throttle", &s.axisThrottle, false, false},
+                                     {"Rudder", &s.axisRudder, true, true},
+                                     {"Flaps", &s.axisFlap, false, false},
+                                     {"Elev trim", &s.axisElevatorTrim, true, false, static_cast<float>(Input::kTrimRange)}};
+    auto bind = [&](int row, const JoystickState& j, int axis) {
+        AxisBinding& b = *rows[row].b;
+        const JoystickState* old = in.device(b.device);
+        if (b.axis != axis || !old || old->guid != j.guid) {  // the old calibration was for another axis
+            b.min = -1.0f;
+            b.center = 0.0f;
+            b.max = 1.0f;
+            calMin_[row] = 1.0f;
+            calMax_[row] = -1.0f;
         }
-        for (int i = 0; i < n; ++i) {
-            calMin_[static_cast<size_t>(i)] = std::min(calMin_[static_cast<size_t>(i)], axes[static_cast<size_t>(i)]);
-            calMax_[static_cast<size_t>(i)] = std::max(calMax_[static_cast<size_t>(i)], axes[static_cast<size_t>(i)]);
+        b.axis = axis;
+        b.device = j.guid;
+    };
+
+    if (assignAxis_ >= 0) {
+        // Bind the axis that has moved furthest since Assign was pressed.
+        bool same = assignStart_.size() == joys.size();
+        for (size_t d = 0; same && d < joys.size(); ++d) same = assignStart_[d].size() == joys[d].axes.size();
+        if (!same) {
+            assignStart_.clear();
+            for (const auto& j : joys) assignStart_.push_back(j.axes);
+            assignLast_ = assignStart_;
+        }
+        float best = 0.5f;
+        size_t bestJoy = 0;
+        int bestAxis = -1;
+        for (size_t d = 0; d < joys.size(); ++d)
+            for (size_t i = 0; i < joys[d].axes.size(); ++i) {
+                const float v = joys[d].axes[i];
+                // Some devices read 0 until first touched. That jump is not a movement.
+                if (std::fabs(v - assignLast_[d][i]) > 0.5f) assignStart_[d][i] = v;
+                assignLast_[d][i] = v;
+                if (std::fabs(v - assignStart_[d][i]) > best) {
+                    best = std::fabs(v - assignStart_[d][i]);
+                    bestJoy = d;
+                    bestAxis = static_cast<int>(i);
+                }
+            }
+        if (bestAxis >= 0) {
+            bind(assignAxis_, joys[bestJoy], bestAxis);
+            assignAxis_ = -1;
         }
     }
-    auto binding = [&](const char* name, AxisBinding& b, bool centred) {
-        ImGui::PushID(name);
+
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Press Assign, then move that control. Controls can be on different devices. Bars show the "
+                       "result after calibration and invert: + is right or nose up, 100%% is full throttle or flaps. "
+                       "Elev trim is best on a lever that stays put. It adds to the elevator trim above.");
+    ImGui::PopStyleColor();
+    for (int r = 0; r < kAxisBindings; ++r) {
+        AxisBinding& b = *rows[r].b;
+        ImGui::PushID(rows[r].name);
         ImGui::AlignTextToFramePadding();
-        ImGui::Text("%-9s", name);
+        ImGui::Text("%-9s", rows[r].name);
         ImGui::SameLine(110);
-        ImGui::SetNextItemWidth(110);
-        std::string label = b.axis < 0 ? "none" : "axis " + std::to_string(b.axis);
+        if (ImGui::Button(assignAxis_ == r ? "move it..." : "Assign", ImVec2(90, 0))) {
+            assignAxis_ = assignAxis_ == r ? -1 : r;
+            assignStart_.clear();
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(300);
+        const JoystickState* dev = in.device(b.device);
+        const std::string label =
+            b.axis < 0 ? "none" : "axis " + std::to_string(b.axis) + ", " + (dev ? dev->name : std::string("not connected"));
         if (ImGui::BeginCombo("##axis", label.c_str())) {
             if (ImGui::Selectable("none", b.axis < 0)) b.axis = -1;
-            for (int i = 0; i < n; ++i)
-                if (ImGui::Selectable(("axis " + std::to_string(i)).c_str(), b.axis == i)) b.axis = i;
+            for (const auto& j : joys) {
+                ImGui::PushID(j.id);
+                for (int i = 0; i < static_cast<int>(j.axes.size()); ++i)
+                    if (ImGui::Selectable(("axis " + std::to_string(i) + ", " + j.name).c_str(), dev == &j && b.axis == i)) bind(r, j, i);
+                ImGui::PopID();
+            }
             ImGui::EndCombo();
         }
         ImGui::SameLine();
         ImGui::Checkbox("invert", &b.invert);
         ImGui::SameLine();
-        float v = 0.0f;
-        if (b.axis >= 0 && b.axis < n) v = axes[static_cast<size_t>(b.axis)];
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%+.2f", v);
-        ImGui::ProgressBar(centred ? 0.5f + 0.5f * v : 0.5f + 0.5f * v, ImVec2(160, 0), buf);
+        float raw = 0.0f;
+        if (in.axisValue(b, raw)) {
+            if (calibrating_) {
+                calMin_[r] = std::min(calMin_[r], raw);
+                calMax_[r] = std::max(calMax_[r], raw);
+            }
+            const float v = static_cast<float>(rows[r].centred ? mapCentered(raw, b) : mapThrottle(raw, b));
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), rows[r].centred ? "%+.0f%%" : "%.0f%%", v * rows[r].scale * 100.0f + 0.0f);  // + 0: no "-0%"
+            ImGui::ProgressBar(rows[r].centred ? 0.5f + 0.5f * v : v, ImVec2(160, 0), buf);
+        } else {
+            ImGui::TextDisabled(&b == &s.axisElevatorTrim ? "Shift + Up / Down" : "keyboard");
+        }
         ImGui::PopID();
-    };
-    binding("Aileron", s.axisAileron, true);
-    binding("Elevator", s.axisElevator, true);
-    binding("Throttle", s.axisThrottle, false);
-    binding("Rudder", s.axisRudder, true);
-    binding("Flaps", s.axisFlap, false);
+    }
 
     if (!calibrating_) {
         if (ImGui::Button("Calibrate...")) {
             calibrating_ = true;
-            calMin_.clear();
-            calMax_.clear();
+            std::fill(std::begin(calMin_), std::end(calMin_), 1.0f);
+            std::fill(std::begin(calMax_), std::end(calMax_), -1.0f);
         }
         ImGui::SameLine();
         ImGui::TextDisabled("Move every stick to its limits, centre them, then press Done.");
     } else {
         ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Calibrating: move all sticks and switches to their limits...");
         if (ImGui::Button("Done (sticks centred)")) {
-            auto apply = [&](AxisBinding& b) {
-                if (b.axis < 0 || b.axis >= n || b.axis >= static_cast<int>(calMin_.size())) return;
-                const size_t k = static_cast<size_t>(b.axis);
-                if (calMax_[k] - calMin_[k] > 0.2f) {
-                    b.min = calMin_[k];
-                    b.max = calMax_[k];
+            for (int r = 0; r < kAxisBindings; ++r) {
+                AxisBinding& b = *rows[r].b;
+                float raw = 0.0f;
+                if (!in.axisValue(b, raw)) continue;
+                if (calMax_[r] - calMin_[r] > 0.2f) {
+                    b.min = calMin_[r];
+                    b.max = calMax_[r];
                 }
-                b.center = axes[k];
-            };
-            apply(s.axisAileron);
-            apply(s.axisElevator);
-            apply(s.axisRudder);
-            apply(s.axisThrottle);
-            apply(s.axisFlap);
+                // A trim lever stays where it is put, so its neutral is the middle of its travel.
+                b.center = rows[r].springs ? raw : 0.5f * (b.min + b.max);
+            }
             calibrating_ = false;
         }
         ImGui::SameLine();
@@ -399,26 +467,25 @@ void Hud::controlsTab(const HudContext& ctx) {
     }
 
     // Buttons
-    const auto& btns = in.rawButtons();
     if (learnButton_ != 0) {
-        for (size_t i = 0; i < btns.size(); ++i)
-            if (btns[i]) {
-                (learnButton_ == 1 ? s.buttonFlap : learnButton_ == 2 ? s.buttonReset : s.buttonTrim) =
-                    static_cast<int>(i);
-                learnButton_ = 0;
-                break;
-            }
+        for (const auto& j : joys)
+            for (int i = 0; i < static_cast<int>(j.buttons.size()) && learnButton_ != 0; ++i)
+                if (j.buttonPressed(i)) {  // not one that was already down, such as a toggle switch
+                    (learnButton_ == 1 ? s.buttonFlap : learnButton_ == 2 ? s.buttonReset : s.buttonTrim) = {i, j.guid};
+                    learnButton_ = 0;
+                }
     }
-    ImGui::Text("Flap switch: %s", s.buttonFlap < 0 ? "none" : ("button " + std::to_string(s.buttonFlap)).c_str());
-    ImGui::SameLine();
-    if (ImGui::SmallButton(learnButton_ == 1 ? "press a button..." : "learn##flap")) learnButton_ = learnButton_ == 1 ? 0 : 1;
+    auto button = [&](const char* name, const ButtonBinding& b, int id) {
+        ImGui::PushID(name);
+        ImGui::Text("%s: %s", name, b.button < 0 ? "none" : ("button " + std::to_string(b.button)).c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton(learnButton_ == id ? "press a button..." : "learn")) learnButton_ = learnButton_ == id ? 0 : id;
+        ImGui::PopID();
+    };
+    button("Flap switch", s.buttonFlap, 1);
     ImGui::SameLine(320);
-    ImGui::Text("Reset: %s", s.buttonReset < 0 ? "none" : ("button " + std::to_string(s.buttonReset)).c_str());
-    ImGui::SameLine();
-    if (ImGui::SmallButton(learnButton_ == 2 ? "press a button..." : "learn##reset")) learnButton_ = learnButton_ == 2 ? 0 : 2;
-    ImGui::Text("Instant trim: %s", s.buttonTrim < 0 ? "none" : ("button " + std::to_string(s.buttonTrim)).c_str());
-    ImGui::SameLine();
-    if (ImGui::SmallButton(learnButton_ == 3 ? "press a button..." : "learn##trim")) learnButton_ = learnButton_ == 3 ? 0 : 3;
+    button("Reset", s.buttonReset, 2);
+    button("Instant trim", s.buttonTrim, 3);
 }
 
 void Hud::drawMenu(const HudContext& ctx, HudActions& act) {

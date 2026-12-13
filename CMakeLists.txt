@@ -1,4 +1,14 @@
 cmake_minimum_required(VERSION 3.21)
+
+# Use the vcpkg toolchain even when configuring without a preset. It must be set
+# before project(). FindStb.cmake, among others, is only found through it.
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
+  file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" _vcpkg_toolchain)
+  if(EXISTS "${_vcpkg_toolchain}")
+    set(CMAKE_TOOLCHAIN_FILE "${_vcpkg_toolchain}" CACHE FILEPATH "vcpkg toolchain file")
+  endif()
+endif()
+
 project(VirtRC VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)

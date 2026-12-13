@@ -13,6 +13,12 @@ struct AxisBinding {
     int axis = -1;        // joystick axis index, -1 = unbound
     bool invert = false;
     float min = -1.0f, center = 0.0f, max = 1.0f;  // calibration
+    std::string device;   // GUID of the joystick, empty = the default device
+};
+
+struct ButtonBinding {
+    int button = -1;      // joystick button index, -1 = unbound
+    std::string device;   // as in AxisBinding
 };
 
 struct Settings {
@@ -42,15 +48,16 @@ struct Settings {
     bool lowRates = false;
     float flapHalf = 0.5f;        // flap switch middle position (fraction of full droop)
     bool useJoystick = true;
-    int joystick = -1;            // -1 = first connected
+    int joystick = -1;            // default device, -1 = first connected
     AxisBinding axisAileron{0, false};
     AxisBinding axisElevator{1, true};
     AxisBinding axisThrottle{2, false};
     AxisBinding axisRudder{3, false};
     AxisBinding axisFlap{-1, false};
-    int buttonFlap = -1;
-    int buttonReset = -1;
-    int buttonTrim = -1;          // instant trim
+    AxisBinding axisElevatorTrim{-1, false};
+    ButtonBinding buttonFlap;
+    ButtonBinding buttonReset;
+    ButtonBinding buttonTrim;     // instant trim
 
     // Camera
     int cameraMode = 0;

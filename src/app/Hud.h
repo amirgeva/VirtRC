@@ -59,6 +59,7 @@ private:
     void drawMessages(const HudContext& ctx);
     void drawHelpOverlay(const HudContext& ctx);
     void controlsTab(const HudContext& ctx);
+    void joystickBindings(Settings& s, const Input& in);
 
     struct Msg {
         std::string text;
@@ -67,8 +68,11 @@ private:
     };
     std::vector<Msg> messages_;
     ImFont* big_ = nullptr;
+    static constexpr int kAxisBindings = 6;  // aileron, elevator, throttle, rudder, flaps, elevator trim
     bool calibrating_ = false;
-    std::vector<float> calMin_, calMax_;
+    float calMin_[kAxisBindings] = {}, calMax_[kAxisBindings] = {};
+    int assignAxis_ = -1;  // binding waiting for a control to be moved
+    std::vector<std::vector<float>> assignStart_, assignLast_;  // axis values per joystick
     int learnButton_ = 0;  // 1 = flap, 2 = reset, 3 = instant trim
 };
 

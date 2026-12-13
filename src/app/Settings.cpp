@@ -42,15 +42,21 @@ void visit(S& s, F&& f) {
         f((b + "_min").c_str(), a.min);
         f((b + "_center").c_str(), a.center);
         f((b + "_max").c_str(), a.max);
+        f((b + "_device").c_str(), a.device);
+    };
+    auto button = [&](const char* n, auto& b) {
+        f(n, b.button);
+        f((std::string(n) + "_device").c_str(), b.device);
     };
     axis("aileron", s.axisAileron);
     axis("elevator", s.axisElevator);
     axis("throttle", s.axisThrottle);
     axis("rudder", s.axisRudder);
     axis("flap", s.axisFlap);
-    f("button_flap", s.buttonFlap);
-    f("button_reset", s.buttonReset);
-    f("button_trim", s.buttonTrim);
+    axis("elevator_trim", s.axisElevatorTrim);
+    button("button_flap", s.buttonFlap);
+    button("button_reset", s.buttonReset);
+    button("button_trim", s.buttonTrim);
     f("camera_mode", s.cameraMode);
     f("auto_zoom", s.autoZoom);
     f("auto_zoom_amount", s.autoZoomAmount);
@@ -66,6 +72,7 @@ void visit(S& s, F&& f) {
 void parse(const std::string& v, int& out) { out = std::stoi(v); }
 void parse(const std::string& v, float& out) { out = std::stof(v); }
 void parse(const std::string& v, bool& out) { out = v == "1" || v == "true"; }
+void parse(const std::string& v, std::string& out) { out = v; }
 
 std::string format(int v) { return std::to_string(v); }
 std::string format(float v) {
@@ -74,6 +81,7 @@ std::string format(float v) {
     return o.str();
 }
 std::string format(bool v) { return v ? "1" : "0"; }
+std::string format(const std::string& v) { return v; }
 
 }  // namespace
 
