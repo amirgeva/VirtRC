@@ -1,0 +1,16 @@
+{
+  "name": "virtrc",
+  "version-string": "0.1.0",
+  "description": "3D RC airplane flight simulator",
+  "builtin-baseline": "817892b0ecbc6af994dd6df999c73faf795adbf2",
+  "dependencies": [
+    "glfw3",
+    "glad",
+    "glm",
+    "stb",
+    {
+      "name": "imgui",
+      "features": [ "glfw-binding", "opengl3-binding" ]
+    }
+  ]
+}
